@@ -1,0 +1,79 @@
+name: Dory Stage 20F Fluid Watch UI
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'stage20f/**'
+      - '.github/workflows/stage20f.yml'
+permissions:
+  contents: read
+jobs:
+  armhf:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          dpkg --add-architecture armhf
+          apt-get update
+          apt-get install -y git ca-certificates python3 python3-pil fonts-dejavu-core gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf libc6-dev-armhf-cross libwayland-dev:armhf libegl-dev:armhf libgles-dev:armhf wayland-protocols libwayland-bin file
+      - name: Fetch verified upstream revisions
+        run: |
+          set -eu
+          mkdir -p upstream dist
+          git init upstream/ui
+          git -C upstream/ui fetch --depth=1 https://github.com/openharmony/arkui_ui_lite.git fda9b0f297e61178cc875761fbcfdd65d88b3166
+          git -C upstream/ui checkout --detach FETCH_HEAD
+          git init upstream/gfx
+          git -C upstream/gfx fetch --depth=1 https://github.com/openharmony/graphic_graphic_utils_lite.git 10ce5a6b980839933ebae92a1d65876172b1a18a
+          git -C upstream/gfx checkout --detach FETCH_HEAD
+          test "$(git -C upstream/ui rev-parse HEAD)" = fda9b0f297e61178cc875761fbcfdd65d88b3166
+          test "$(git -C upstream/gfx rev-parse HEAD)" = 10ce5a6b980839933ebae92a1d65876172b1a18a
+          git init upstream/securec
+          git -C upstream/securec fetch --depth=1 https://github.com/openharmony/third_party_bounds_checking_function.git 61baa7a3eb9347efca58397d1d0504faa96d79f0
+          git -C upstream/securec checkout --detach FETCH_HEAD
+          test "$(git -C upstream/securec rev-parse HEAD)" = 61baa7a3eb9347efca58397d1d0504faa96d79f0
+      - name: Compile genuine ArkUI graphics API and Dory GPU implementation
+        run: |
+          set -eu
+          CXX=arm-linux-gnueabihf-g++
+          CC=arm-linux-gnueabihf-gcc
+          ARCH="-O2 -Wall -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -ffunction-sections -fdata-sections"
+          FLAGS="$ARCH -std=c++17 -DENABLE_CMATH=1 -DENABLE_MEMORY_HOOKS=0 -DCOLOR_DEPTH=32 -Iupstream/ui/interfaces/kits -Iupstream/ui/interfaces/innerkits -Iupstream/gfx/interfaces/kits -Iupstream/gfx/interfaces/innerkits -Iupstream/securec/include"
+          python3 stage20e/generate_font.py
+          cp stage20e/font_data.h stage20f/font_data.h
+          for src in upstream/ui/frameworks/animator/easing_equation.cpp upstream/ui/frameworks/engines/gfx/gfx_engine_manager.cpp upstream/gfx/frameworks/graphic_math.cpp upstream/gfx/frameworks/color.cpp upstream/gfx/frameworks/style.cpp stage20c/animation_bridge.cpp stage20f/watch_ui.cpp; do
+            $CXX $FLAGS -c "$src" -o "$(basename "$src" .cpp).o"
+          done
+          mkdir -p securec-objects
+          for src in upstream/securec/src/*.c; do
+            $CC $ARCH -Iupstream/securec/include -c "$src" -o "securec-objects/$(basename "$src" .c).o"
+          done
+          arm-linux-gnueabihf-ar rcs libsecurec.a securec-objects/*.o
+          python3 stage20f/generate_probe.py
+          XML=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+          wayland-scanner client-header "$XML" xdg-shell-client-protocol.h
+          wayland-scanner private-code "$XML" xdg-shell-protocol.c
+          $CC $ARCH -I. -c stage20f/generated_probe.c -o probe.o
+          $CC $ARCH -I. -c xdg-shell-protocol.c -o xdg.o
+          $CXX $ARCH -Wl,--gc-sections probe.o xdg.o watch_ui.o gfx_engine_manager.o easing_equation.o graphic_math.o color.o style.o animation_bridge.o libsecurec.a -o dist/dory-stage20f -static-libstdc++ -static-libgcc -L/usr/lib/arm-linux-gnueabihf -lwayland-client -lwayland-egl -lEGL -lGLESv2
+          arm-linux-gnueabihf-nm -C dist/dory-stage20f > dist/symbols.txt
+          grep 'OHOS::BaseGfxEngine::baseEngine_' dist/symbols.txt
+          file dist/dory-stage20f > dist/build-info.txt
+          arm-linux-gnueabihf-readelf -h -l -d -V dist/dory-stage20f >> dist/build-info.txt
+          git -C upstream/ui rev-parse HEAD > dist/UPSTREAM_UI_COMMIT
+          git -C upstream/gfx rev-parse HEAD > dist/UPSTREAM_GFX_COMMIT
+          git -C upstream/securec rev-parse HEAD > dist/UPSTREAM_SECUREC_COMMIT
+          cp upstream/securec/LICENSE dist/LICENSE-securec
+          cp upstream/ui/LICENSE dist/LICENSE-ui
+          cp upstream/gfx/LICENSE dist/LICENSE-gfx
+          cp stage20f/README.md dist/README.md
+          cp /usr/share/doc/fonts-dejavu-core/copyright dist/LICENSE-DejaVu
+          (cd dist && sha256sum dory-stage20f > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dory-stage20f-armhf
+          path: dist/
+          if-no-files-found: error
