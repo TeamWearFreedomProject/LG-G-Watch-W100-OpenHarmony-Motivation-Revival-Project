@@ -24,15 +24,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: |
-          apt-get update || {
-            if grep -q VERSION_CODENAME=bullseye /etc/os-release; then
-              printf '%s\n' 'deb http://archive.debian.org/debian bullseye main' > /etc/apt/sources.list
-              rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
-              apt-get -o Acquire::Check-Valid-Until=false update
-            else
-              exit 1
-            fi
-          }
+          set -eu
+          if grep -q VERSION_CODENAME=bullseye /etc/os-release; then
+            rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+            printf '%s\n' \
+              'deb [check-valid-until=no] http://archive.debian.org/debian bullseye main' \
+              'deb [check-valid-until=no] http://archive.debian.org/debian-security bullseye-security main' > /etc/apt/sources.list
+            rm -rf /var/lib/apt/lists/*
+            cat /etc/apt/sources.list
+          fi
+          apt-get -o Acquire::Retries=3 update
           apt-get install -y git ca-certificates python3 gcc-arm-linux-gnueabihf libc6-dev-armhf-cross binutils-arm-linux-gnueabihf qemu-user file
       - name: Fetch pinned upstream sources
         run: |
