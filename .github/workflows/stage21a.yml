@@ -1,4 +1,4 @@
-name: Dory Stage 21A SAMGR Lite
+name: Dory Stage 21A Fix1 SAMGR Lite
 on:
   workflow_dispatch:
   push:
@@ -10,13 +10,29 @@ permissions:
 jobs:
   armhf:
     runs-on: ubuntu-latest
-    container: debian:bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: bullseye
+            artifact: dory-stage21a-fix1-armhf
+          - distro: bookworm
+            artifact: dory-stage21a-fix1-bookworm-armhf
+    container: debian:${{ matrix.distro }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: |
-          apt-get update
+          apt-get update || {
+            if grep -q VERSION_CODENAME=bullseye /etc/os-release; then
+              printf '%s\n' 'deb http://archive.debian.org/debian bullseye main' > /etc/apt/sources.list
+              rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+              apt-get -o Acquire::Check-Valid-Until=false update
+            else
+              exit 1
+            fi
+          }
           apt-get install -y git ca-certificates python3 gcc-arm-linux-gnueabihf libc6-dev-armhf-cross binutils-arm-linux-gnueabihf qemu-user file
       - name: Fetch pinned upstream sources
         run: |
@@ -71,6 +87,6 @@ jobs:
           (cd dist && sha256sum dory-stage21a libsamgr_dory.a libsecurec.a samgr-posix.patch > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: dory-stage21a-armhf
+          name: ${{ matrix.artifact }}
           path: dist/
           if-no-files-found: error

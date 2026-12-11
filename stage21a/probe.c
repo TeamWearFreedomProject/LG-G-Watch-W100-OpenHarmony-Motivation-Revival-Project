@@ -7,6 +7,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/utsname.h>
+#include <sys/resource.h>
+#include <gnu/libc-version.h>
 #include "samgr_lite.h"
 #include "ohos_errno.h"
 
@@ -72,15 +74,30 @@ static int lookup(IUnknown *p,IUnknown *expected){
     return p->Release(p)==1;
 }
 static void delay(void){struct timespec ts={0,10000000};nanosleep(&ts,NULL);}
+static void *thread_probe(void *arg){return arg;}
+static void preflight(void){
+    struct rlimit lim;
+    if(getrlimit(RLIMIT_NPROC,&lim)==0)printf("RLIMIT_NPROC=%llu\n",(unsigned long long)lim.rlim_cur);
+    if(getrlimit(RLIMIT_STACK,&lim)==0)printf("RLIMIT_STACK=%llu\n",(unsigned long long)lim.rlim_cur);
+    printf("GLIBC=%s\nCALLER_SCHED_POLICY=%d\n",gnu_get_libc_version(),sched_getscheduler(0));
+    pthread_t t;void *out=NULL;static int marker=21;
+    int rc=pthread_create(&t,NULL,thread_probe,&marker);
+    printf("PTHREAD_PREFLIGHT_CREATE=%d (%s)\n",rc,strerror(rc));
+    if(rc!=0){check("PTHREAD_PREFLIGHT",0);}
+    rc=pthread_join(t,&out);printf("PTHREAD_PREFLIGHT_JOIN=%d (%s)\n",rc,strerror(rc));
+    check("PTHREAD_PREFLIGHT",rc==0&&out==&marker);
+}
 int main(void){
     setvbuf(stdout,NULL,_IONBF,0);
     puts("DORY-STAGE21A-SAMGR-LITE");
     puts("UPSTREAM_COMPONENT=systemabilitymgr_samgr_lite");
     puts("UPSTREAM_COMMIT=c3e127e66d37b4b2f92a3cbd217d87aea508a502");
-    puts("THREAD_POLICY=SCHED_OTHER");
+    puts("THREAD_POLICY=INHERIT");
+    puts("BUILD_REVISION=21A-FIX1");
     puts("REGISTRY_SCOPE=IN_PROCESS");
     struct utsname u;if(uname(&u)==0)printf("KERNEL=%s\nARCH=%s\n",u.release,u.machine);
     printf("UID=%d\n",(int)getuid());
+    preflight();
     caller=pthread_self();
     SamgrLite *m=SAMGR_GetInstance();check("SAMGR_INSTANCE",m!=NULL);
     check("BOOTSTRAP_REGISTER",m->RegisterService(&bootstrap));
