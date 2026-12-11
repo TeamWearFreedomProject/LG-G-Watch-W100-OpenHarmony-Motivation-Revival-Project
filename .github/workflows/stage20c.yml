@@ -1,0 +1,73 @@
+name: Dory Stage 20C ArkUI Animation GPU Bridge
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'stage20c/**'
+      - '.github/workflows/stage20c.yml'
+permissions:
+  contents: read
+jobs:
+  armhf:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          dpkg --add-architecture armhf
+          apt-get update
+          apt-get install -y git ca-certificates python3 gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf libc6-dev-armhf-cross libwayland-dev:armhf libegl-dev:armhf libgles-dev:armhf wayland-protocols libwayland-bin qemu-user file
+      - name: Fetch pinned OpenHarmony sources
+        run: |
+          set -eu
+          mkdir -p upstream dist
+          git init upstream/ui
+          git -C upstream/ui fetch --depth=1 https://github.com/openharmony/arkui_ui_lite.git fda9b0f297e61178cc875761fbcfdd65d88b3166
+          git -C upstream/ui checkout --detach FETCH_HEAD
+          git init upstream/gfx
+          git -C upstream/gfx fetch --depth=1 https://github.com/openharmony/graphic_graphic_utils_lite.git 10ce5a6b980839933ebae92a1d65876172b1a18a
+          git -C upstream/gfx checkout --detach FETCH_HEAD
+          test "$(git -C upstream/ui rev-parse HEAD)" = fda9b0f297e61178cc875761fbcfdd65d88b3166
+          test "$(git -C upstream/gfx rev-parse HEAD)" = 10ce5a6b980839933ebae92a1d65876172b1a18a
+      - name: Build OpenHarmony animation and math sources
+        run: |
+          set -eu
+          CXX=arm-linux-gnueabihf-g++
+          FLAGS="-O2 -Wall -std=c++17 -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -DENABLE_CMATH=1 -DENABLE_MEMORY_HOOKS=0 -Iupstream/ui/interfaces/kits -Iupstream/gfx/interfaces/kits -Iupstream/gfx/interfaces/innerkits"
+          $CXX $FLAGS -c upstream/ui/frameworks/animator/easing_equation.cpp -o easing.o
+          $CXX $FLAGS -c upstream/gfx/frameworks/graphic_math.cpp -o math.o
+          $CXX $FLAGS -c stage20c/animation_bridge.cpp -o bridge.o
+          arm-linux-gnueabihf-ar rcs dist/libohos_animation_dory.a easing.o math.o bridge.o
+          printf 'extern "C" int oh_easing_selftest(); int main(){return oh_easing_selftest();}\n' > selftest.cpp
+          $CXX $FLAGS selftest.cpp dist/libohos_animation_dory.a -static-libstdc++ -static-libgcc -o dist/dory-stage20c-core
+          qemu-arm -L /usr/arm-linux-gnueabihf dist/dory-stage20c-core > dist/qemu-test.txt
+          cat dist/qemu-test.txt
+          grep -qx OH_EASING=PASS dist/qemu-test.txt
+      - name: Link validated Stage 20A GPU path to ArkUI animation
+        run: |
+          set -eu
+          python3 stage20c/generate_probe.py
+          XML=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+          wayland-scanner client-header "$XML" xdg-shell-client-protocol.h
+          wayland-scanner private-code "$XML" xdg-shell-protocol.c
+          FLAGS="-O2 -Wall -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -I."
+          arm-linux-gnueabihf-gcc $FLAGS -c stage20c/generated_probe.c -o probe.o
+          arm-linux-gnueabihf-gcc $FLAGS -c xdg-shell-protocol.c -o xdg.o
+          arm-linux-gnueabihf-g++ $FLAGS probe.o xdg.o dist/libohos_animation_dory.a -o dist/dory-stage20c -static-libstdc++ -static-libgcc -L/usr/lib/arm-linux-gnueabihf -lwayland-client -lwayland-egl -lEGL -lGLESv2
+          arm-linux-gnueabihf-nm -C dist/dory-stage20c > dist/symbols.txt
+          grep ' T OHOS::EasingEquation::CubicEaseInOut' dist/symbols.txt
+          file dist/dory-stage20c > dist/build-info.txt
+          arm-linux-gnueabihf-readelf -h -l -d -V dist/dory-stage20c >> dist/build-info.txt
+          git -C upstream/ui rev-parse HEAD > dist/UPSTREAM_UI_COMMIT
+          git -C upstream/gfx rev-parse HEAD > dist/UPSTREAM_GFX_COMMIT
+          cp upstream/ui/LICENSE dist/LICENSE-ui
+          cp upstream/gfx/LICENSE dist/LICENSE-gfx
+          cp stage20c/README.md dist/README.md
+          (cd dist && sha256sum dory-stage20c dory-stage20c-core libohos_animation_dory.a > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dory-stage20c-armhf
+          path: dist/
+          if-no-files-found: error
