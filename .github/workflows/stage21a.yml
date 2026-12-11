@@ -1,0 +1,76 @@
+name: Dory Stage 21A SAMGR Lite
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'stage21a/**'
+      - '.github/workflows/stage21a.yml'
+permissions:
+  contents: read
+jobs:
+  armhf:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          apt-get update
+          apt-get install -y git ca-certificates python3 gcc-arm-linux-gnueabihf libc6-dev-armhf-cross binutils-arm-linux-gnueabihf qemu-user file
+      - name: Fetch pinned upstream sources
+        run: |
+          set -eu
+          mkdir -p upstream dist
+          fetch() {
+            git init "upstream/$1"
+            git -C "upstream/$1" fetch --depth=1 "https://github.com/openharmony/$2.git" "$3"
+            git -C "upstream/$1" checkout --detach FETCH_HEAD
+            test "$(git -C "upstream/$1" rev-parse HEAD)" = "$3"
+          }
+          fetch samgr systemabilitymgr_samgr_lite c3e127e66d37b4b2f92a3cbd217d87aea508a502
+          fetch utils commonlibrary_utils_lite 1e88eb4db9ccf57ad51c371dba6710842c99c25d
+          fetch securec third_party_bounds_checking_function 61baa7a3eb9347efca58397d1d0504faa96d79f0
+          python3 stage21a/patch_posix.py
+          git -C upstream/samgr diff > dist/samgr-posix.patch
+      - name: Build upstream SAMGR core and POSIX adapters
+        run: |
+          set -eu
+          CC=arm-linux-gnueabihf-gcc
+          ARCH="-O2 -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -ffunction-sections -fdata-sections"
+          FLAGS="$ARCH -std=gnu11 -D_GNU_SOURCE -DSAMGR_LINUX_ADAPTER -DDISABLE_SAMGR_LITE_SYSTEM_CAPABILITY -DSHARED_TASK_STACK_SIZE=32768 -pthread -Istage21a -Iupstream/samgr/interfaces/kits/samgr -Iupstream/samgr/interfaces/kits/registry -Iupstream/samgr/samgr/source -Iupstream/samgr/samgr/adapter -Iupstream/samgr/samgr/registry -Iupstream/utils/include -Iupstream/securec/include"
+          mkdir -p samgr-obj securec-obj
+          for src in upstream/samgr/samgr/source/*.c upstream/samgr/samgr/adapter/posix/*.c upstream/samgr/samgr/registry/service_registry.c; do
+            $CC $FLAGS -c "$src" -o "samgr-obj/$(basename "$src" .c).o"
+          done
+          for src in upstream/securec/src/*.c; do
+            $CC $ARCH -Iupstream/securec/include -c "$src" -o "securec-obj/$(basename "$src" .c).o"
+          done
+          arm-linux-gnueabihf-ar rcs dist/libsamgr_dory.a samgr-obj/*.o
+          arm-linux-gnueabihf-ar rcs dist/libsecurec.a securec-obj/*.o
+          $CC $FLAGS -static -Wl,--gc-sections stage21a/probe.c dist/libsamgr_dory.a dist/libsecurec.a -o dist/dory-stage21a -pthread -lrt -latomic
+          arm-linux-gnueabihf-nm dist/dory-stage21a > dist/symbols.txt
+          grep ' T SAMGR_GetInstance' dist/symbols.txt
+          grep ' T SAMGR_SendRequest' dist/symbols.txt
+          file dist/dory-stage21a > dist/build-info.txt
+          arm-linux-gnueabihf-readelf -h -l dist/dory-stage21a >> dist/build-info.txt
+      - name: Execute ARMv7 service probe in QEMU
+        run: |
+          set -eu
+          timeout 25 qemu-arm -cpu cortex-a7 dist/dory-stage21a > dist/qemu-test.txt 2>&1 || { cat dist/qemu-test.txt; exit 1; }
+          cat dist/qemu-test.txt
+          grep -qx STAGE21A_PASS dist/qemu-test.txt
+      - name: Record source manifest and licenses
+        run: |
+          set -eu
+          for repo in samgr utils securec; do
+            git -C "upstream/$repo" rev-parse HEAD > "dist/UPSTREAM_$repo"
+            cp "upstream/$repo/LICENSE" "dist/LICENSE-$repo"
+          done
+          cp stage21a/README.md dist/README.md
+          (cd dist && sha256sum dory-stage21a libsamgr_dory.a libsecurec.a samgr-posix.patch > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dory-stage21a-armhf
+          path: dist/
+          if-no-files-found: error
