@@ -1,0 +1,61 @@
+name: Dory Stage 20B OpenHarmony Native Core
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'stage20b/**'
+      - '.github/workflows/stage20b.yml'
+permissions:
+  contents: read
+jobs:
+  armhf:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          apt-get update
+          apt-get install -y git ca-certificates gcc-arm-linux-gnueabihf libc6-dev-armhf-cross binutils-arm-linux-gnueabihf qemu-user file
+      - name: Fetch pinned upstream sources
+        run: |
+          set -eu
+          mkdir -p upstream dist
+          git init upstream/utils
+          git -C upstream/utils fetch --depth=1 https://github.com/openharmony/commonlibrary_utils_lite.git 1e88eb4db9ccf57ad51c371dba6710842c99c25d
+          git -C upstream/utils checkout --detach FETCH_HEAD
+          git init upstream/securec
+          git -C upstream/securec fetch --depth=1 https://github.com/openharmony/third_party_bounds_checking_function.git 61baa7a3eb9347efca58397d1d0504faa96d79f0
+          git -C upstream/securec checkout --detach FETCH_HEAD
+          test "$(git -C upstream/utils rev-parse HEAD)" = 1e88eb4db9ccf57ad51c371dba6710842c99c25d
+          test "$(git -C upstream/securec rev-parse HEAD)" = 61baa7a3eb9347efca58397d1d0504faa96d79f0
+      - name: Compile genuine OpenHarmony file API and Dory HAL
+        run: |
+          set -eu
+          CC=arm-linux-gnueabihf-gcc
+          FLAGS="-O2 -Wall -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -Iupstream/utils/include -Iupstream/utils/hals/file -Iupstream/securec/include"
+          $CC $FLAGS -include stdlib.h -c upstream/utils/file/src/file_impl_hal/file.c -o utils_file.o
+          $CC $FLAGS -c stage20b/hal_posix.c -o hal_posix.o
+          arm-linux-gnueabihf-ar rcs dist/libohos_utils_lite_file.a utils_file.o hal_posix.o
+          $CC $FLAGS stage20b/native_probe.c dist/libohos_utils_lite_file.a -o dist/dory-stage20b
+          arm-linux-gnueabihf-nm dist/dory-stage20b > dist/symbols.txt
+          grep -E ' T UtilsFileCopy$' dist/symbols.txt
+          file dist/dory-stage20b > dist/build-info.txt
+          arm-linux-gnueabihf-readelf -h -l -d -V dist/dory-stage20b >> dist/build-info.txt
+          git -C upstream/utils rev-parse HEAD > dist/UPSTREAM_UTILS_COMMIT
+          git -C upstream/securec rev-parse HEAD > dist/UPSTREAM_SECUREC_COMMIT
+          cp upstream/utils/LICENSE dist/LICENSE-utils_lite
+          cp stage20b/README.md dist/README.md
+          (cd dist && sha256sum dory-stage20b libohos_utils_lite_file.a > SHA256SUMS)
+      - name: ARM emulation smoke test (not real device)
+        run: |
+          set -eu
+          qemu-arm -L /usr/arm-linux-gnueabihf dist/dory-stage20b > dist/qemu-test.txt
+          cat dist/qemu-test.txt
+          grep -qx STAGE20B_PASS dist/qemu-test.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dory-stage20b-armhf
+          path: dist/
+          if-no-files-found: error
