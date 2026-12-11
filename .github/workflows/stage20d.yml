@@ -1,0 +1,65 @@
+name: Dory Stage 20D ArkUI GLES Backend
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'stage20d/**'
+      - '.github/workflows/stage20d.yml'
+permissions:
+  contents: read
+jobs:
+  armhf:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          dpkg --add-architecture armhf
+          apt-get update
+          apt-get install -y git ca-certificates python3 gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf libc6-dev-armhf-cross libwayland-dev:armhf libegl-dev:armhf libgles-dev:armhf wayland-protocols libwayland-bin file
+      - name: Fetch verified upstream revisions
+        run: |
+          set -eu
+          mkdir -p upstream dist
+          git init upstream/ui
+          git -C upstream/ui fetch --depth=1 https://github.com/openharmony/arkui_ui_lite.git fda9b0f297e61178cc875761fbcfdd65d88b3166
+          git -C upstream/ui checkout --detach FETCH_HEAD
+          git init upstream/gfx
+          git -C upstream/gfx fetch --depth=1 https://github.com/openharmony/graphic_graphic_utils_lite.git 10ce5a6b980839933ebae92a1d65876172b1a18a
+          git -C upstream/gfx checkout --detach FETCH_HEAD
+          test "$(git -C upstream/ui rev-parse HEAD)" = fda9b0f297e61178cc875761fbcfdd65d88b3166
+          test "$(git -C upstream/gfx rev-parse HEAD)" = 10ce5a6b980839933ebae92a1d65876172b1a18a
+      - name: Compile genuine ArkUI graphics API and Dory GPU implementation
+        run: |
+          set -eu
+          CXX=arm-linux-gnueabihf-g++
+          CC=arm-linux-gnueabihf-gcc
+          ARCH="-O2 -Wall -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -ffunction-sections -fdata-sections"
+          FLAGS="$ARCH -std=c++17 -DENABLE_CMATH=1 -DENABLE_MEMORY_HOOKS=0 -DCOLOR_DEPTH=32 -Iupstream/ui/interfaces/kits -Iupstream/ui/interfaces/innerkits -Iupstream/gfx/interfaces/kits -Iupstream/gfx/interfaces/innerkits"
+          for src in upstream/ui/frameworks/animator/easing_equation.cpp upstream/ui/frameworks/engines/gfx/gfx_engine_manager.cpp upstream/gfx/frameworks/graphic_math.cpp upstream/gfx/frameworks/color.cpp upstream/gfx/frameworks/style.cpp stage20c/animation_bridge.cpp stage20d/gpu_backend.cpp; do
+            $CXX $FLAGS -c "$src" -o "$(basename "$src" .cpp).o"
+          done
+          python3 stage20d/generate_probe.py
+          XML=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+          wayland-scanner client-header "$XML" xdg-shell-client-protocol.h
+          wayland-scanner private-code "$XML" xdg-shell-protocol.c
+          $CC $ARCH -I. -c stage20d/generated_probe.c -o probe.o
+          $CC $ARCH -I. -c xdg-shell-protocol.c -o xdg.o
+          $CXX $ARCH -Wl,--gc-sections probe.o xdg.o gpu_backend.o gfx_engine_manager.o easing_equation.o graphic_math.o color.o style.o animation_bridge.o -o dist/dory-stage20d -static-libstdc++ -static-libgcc -L/usr/lib/arm-linux-gnueabihf -lwayland-client -lwayland-egl -lEGL -lGLESv2
+          arm-linux-gnueabihf-nm -C dist/dory-stage20d > dist/symbols.txt
+          grep 'OHOS::BaseGfxEngine::baseEngine_' dist/symbols.txt
+          file dist/dory-stage20d > dist/build-info.txt
+          arm-linux-gnueabihf-readelf -h -l -d -V dist/dory-stage20d >> dist/build-info.txt
+          git -C upstream/ui rev-parse HEAD > dist/UPSTREAM_UI_COMMIT
+          git -C upstream/gfx rev-parse HEAD > dist/UPSTREAM_GFX_COMMIT
+          cp upstream/ui/LICENSE dist/LICENSE-ui
+          cp upstream/gfx/LICENSE dist/LICENSE-gfx
+          cp stage20d/README.md dist/README.md
+          (cd dist && sha256sum dory-stage20d > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dory-stage20d-armhf
+          path: dist/
+          if-no-files-found: error
