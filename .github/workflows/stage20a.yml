@@ -1,0 +1,38 @@
+name: Dory Stage 20A GPU Bootstrap
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - probe.c
+      - .github/workflows/stage20a.yml
+permissions:
+  contents: read
+jobs:
+  armhf:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ARMHF toolchain
+        run: |
+          dpkg --add-architecture armhf
+          apt-get update
+          apt-get install -y gcc-arm-linux-gnueabihf libc6-dev-armhf-cross libwayland-dev:armhf libegl-dev:armhf libgles-dev:armhf wayland-protocols libwayland-bin file
+      - name: Build
+        run: |
+          set -eu
+          mkdir -p dist
+          XML=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+          wayland-scanner client-header "$XML" xdg-shell-client-protocol.h
+          wayland-scanner private-code "$XML" xdg-shell-protocol.c
+          arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard probe.c xdg-shell-protocol.c -o dist/dory-stage20a -L/usr/lib/arm-linux-gnueabihf -lwayland-client -lwayland-egl -lEGL -lGLESv2
+          file dist/dory-stage20a | tee dist/build-info.txt
+          arm-linux-gnueabihf-readelf -h -l -d -V dist/dory-stage20a >> dist/build-info.txt
+          grep -q 'ARM' dist/build-info.txt
+          (cd dist && sha256sum dory-stage20a > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dory-stage20a-armhf
+          path: dist/
+          if-no-files-found: error
